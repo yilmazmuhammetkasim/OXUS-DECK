@@ -59,12 +59,11 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <GridLayout
-        android:id="@+id/deckGrid"
+    <!-- LinearLayout container: 100% compatible with Android 4.4 (API 19) through Android 15+ -->
+    <LinearLayout
+        android:id="@+id/deckContainer"
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
-        android:alignmentMode="alignBounds"
-        android:columnCount="5"
-        android:rowCount="3" />
+        android:orientation="vertical" />
 </LinearLayout>

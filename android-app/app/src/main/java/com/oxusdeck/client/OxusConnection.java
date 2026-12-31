@@ -43,7 +43,9 @@ public class OxusConnection {
             public void run() {
                 DatagramSocket ds = null;
                 try {
-                    ds = new DatagramSocket(udpPort);
+                    ds = new DatagramSocket(null);
+                    ds.setReuseAddress(true);
+                    ds.bind(new InetSocketAddress(udpPort));
                     ds.setBroadcast(true);
                     byte[] buf = new byte[512];
                     while (!Thread.currentThread().isInterrupted()) {
@@ -59,7 +61,7 @@ public class OxusConnection {
                             }
                         }
                     }
-                } catch (Exception ignored) {
+                } catch (Throwable ignored) {
                 } finally {
                     if (ds != null) ds.close();
                 }

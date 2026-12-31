@@ -27,12 +27,14 @@
       "preload.cjs",
       "oxus-bridge.cjs",
       "renderer/**/*",
+      "build/**/*",
       "bin/**/*"
     ],
     "asarUnpack": [
       "bin/**/*"
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -46,6 +48,9 @@
     },
     "nsis": {
       "artifactName": "OXUS-DECK-${version}-Setup.${ext}",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,

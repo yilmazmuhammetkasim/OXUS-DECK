@@ -14,6 +14,7 @@ function createWindow() {
     backgroundColor: '#0D0F12',
     autoHideMenuBar: true,
     title: 'OXUS DECK',
+    icon: path.join(__dirname, 'build', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,

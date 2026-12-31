@@ -603,14 +603,12 @@ export default function App() {
           onClick={() => setActiveTab('studio')}
           className="flex items-center gap-2.5 text-base font-bold tracking-tight text-[#ECEFF4] whitespace-nowrap shrink-0"
         >
-          <span className="w-6 h-6 rounded bg-[#F97316] flex items-center justify-center shrink-0">
-            <span className="grid grid-cols-2 gap-0.5">
-              <span className="w-1.5 h-1.5 bg-white rounded-[1px]" />
-              <span className="w-1.5 h-1.5 bg-white/60 rounded-[1px]" />
-              <span className="w-1.5 h-1.5 bg-white/60 rounded-[1px]" />
-              <span className="w-1.5 h-1.5 bg-white rounded-[1px]" />
-            </span>
-          </span>
+          <img
+            src="./oxus-icon.png"
+            alt="OXUS DECK simgesi"
+            referrerPolicy="no-referrer"
+            className="w-7 h-7 rounded-md shrink-0"
+          />
           OXUS DECK
         </button>
 

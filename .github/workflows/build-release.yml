@@ -1,0 +1,74 @@
+name: Build OXUS DECK (.exe & .apk)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-windows-exe:
+    name: Build Windows Installer (.exe)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Build OXUS DECK UI
+        env:
+          ELECTRON_BUILD: "true"
+        run: |
+          npm install
+          npm run build
+
+      - name: Copy UI into Electron desktop app
+        shell: pwsh
+        run: |
+          if (Test-Path desktop/renderer) { Remove-Item -Recurse -Force desktop/renderer }
+          Copy-Item -Recurse -Force dist desktop/renderer
+
+      - name: Build Windows Setup & Portable .exe
+        working-directory: ./desktop
+        run: |
+          npm install
+          npm run dist:win
+
+      - name: Upload OXUS DECK Windows .exe
+        uses: actions/upload-artifact@v4
+        with:
+          name: OXUS-DECK-Windows-EXE
+          path: desktop/release/*.exe
+
+  build-android-apk:
+    name: Build Android 4.4+ APK (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - name: Setup Gradle 8.4
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.4"
+
+      - name: Build Universal Android APK
+        working-directory: ./android-app
+        run: |
+          gradle assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk OXUS-DECK.apk
+
+      - name: Upload OXUS DECK Android .apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: OXUS-DECK-Android-APK
+          path: android-app/OXUS-DECK.apk

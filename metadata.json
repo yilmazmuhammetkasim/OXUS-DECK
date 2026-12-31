@@ -1,0 +1,6 @@
+{
+  "name": "OXUS DECK",
+  "description": "OBS yayın, soundboard, medya ve Windows PC kontrolü için profesyonel masaüstü deck stüdyosu ve Android 4.4 uyumlu native APK kaynak paketi.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

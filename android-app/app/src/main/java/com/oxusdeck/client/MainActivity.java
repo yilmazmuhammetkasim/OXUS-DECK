@@ -4,18 +4,25 @@ import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.DialogInterface;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
+import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.text.TextUtils;
+import android.util.Base64;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import org.json.JSONArray;
@@ -41,6 +48,7 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
     private String currentObsScene = "";
     private final Map<String, Boolean> mutedInputs = new HashMap<String, Boolean>();
     private final Map<String, Long> doubleTapGuard = new HashMap<String, Long>();
+    private final Map<String, Bitmap> imageCache = new HashMap<String, Bitmap>();
     private volatile boolean isConnected = false;
 
     @Override
@@ -254,6 +262,7 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
                     String type = msg.optString("type");
                     if ("sync_profile".equals(type)) {
                         activeProfile = msg.getJSONObject("profile");
+                        imageCache.clear();
                         activePageIndex = 0;
                         renderPageTabs();
                         renderGrid();
@@ -321,6 +330,34 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
         }
     }
 
+    private int dp(int value) {
+        return (int) TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_DIP,
+                value,
+                getResources().getDisplayMetrics()
+        );
+    }
+
+    private Bitmap getCachedKeyBitmap(String cacheKey, String dataUrl) {
+        if (dataUrl == null || dataUrl.length() == 0) return null;
+        Bitmap cached = imageCache.get(cacheKey);
+        if (cached != null && !cached.isRecycled()) return cached;
+        try {
+            String base64Part = dataUrl;
+            int commaIdx = dataUrl.indexOf(',');
+            if (commaIdx >= 0) {
+                base64Part = dataUrl.substring(commaIdx + 1);
+            }
+            byte[] bytes = Base64.decode(base64Part, Base64.DEFAULT);
+            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+            if (bmp == null) return null;
+            imageCache.put(cacheKey, bmp);
+            return bmp;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
     private void renderGrid() {
         try {
             deckContainer.removeAllViews();
@@ -342,6 +379,11 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
                 }
             }
 
+            int marginPx = dp(5);
+            int padPx = dp(8);
+            int iconSizePx = dp(cols >= 6 ? 26 : 30);
+            int cornerPx = dp(12);
+
             for (int r = 0; r < rows; r++) {
                 LinearLayout rowLayout = new LinearLayout(this);
                 rowLayout.setOrientation(LinearLayout.HORIZONTAL);
@@ -356,53 +398,134 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
                     int s = r * cols + c;
                     final JSONObject btnData = slotMap.get(s);
 
-                    TextView keyView = new TextView(this);
-                    keyView.setGravity(Gravity.CENTER);
-                    keyView.setPadding(10, 10, 10, 10);
-
+                    FrameLayout keyFrame = new FrameLayout(this);
                     LinearLayout.LayoutParams cellParams = new LinearLayout.LayoutParams(
                             0,
                             LinearLayout.LayoutParams.MATCH_PARENT,
                             1f
                     );
-                    cellParams.setMargins(6, 6, 6, 6);
-                    keyView.setLayoutParams(cellParams);
-
-                    GradientDrawable bg = new GradientDrawable();
-                    bg.setCornerRadius(12f);
+                    cellParams.setMargins(marginPx, marginPx, marginPx, marginPx);
+                    keyFrame.setLayoutParams(cellParams);
 
                     if (btnData == null) {
-                        bg.setColor(Color.parseColor("#14171C"));
-                        bg.setStroke(2, Color.parseColor("#222630"));
-                        applyDrawable(keyView, bg);
+                        GradientDrawable emptyBg = new GradientDrawable();
+                        emptyBg.setCornerRadius(cornerPx);
+                        emptyBg.setColor(Color.parseColor("#14171C"));
+                        emptyBg.setStroke(2, Color.parseColor("#222630"));
+                        applyDrawable(keyFrame, emptyBg);
                     } else {
+                        String btnId = btnData.optString("id", "slot_" + s);
                         String label = btnData.optString("label", "Tus");
                         String sub = btnData.optString("sublabel", "");
+                        String iconKey = btnData.optString("icon", "monitor");
                         String colorHex = btnData.optString("color", "#232832");
                         String actionType = btnData.optString("actionType", "");
+                        String bgImageStr = btnData.optString("backgroundImage", "");
+                        boolean hideIcon = btnData.optBoolean("hideIcon", false);
+                        boolean hideLabel = btnData.optBoolean("hideLabel", false);
 
                         boolean isActiveScene = "obs_scene".equals(actionType)
                                 && currentObsScene.equals(btnData.optString("obsSceneName", ""));
                         boolean isMuted = "obs_audio_mute".equals(actionType)
                                 && Boolean.TRUE.equals(mutedInputs.get(btnData.optString("obsAudioInput", "")));
 
-                        int fillColor = isMuted
-                                ? Color.parseColor("#B91C1C")
-                                : parseColorSafe(colorHex, "#232832");
-                        bg.setColor(fillColor);
-                        bg.setStroke(isActiveScene ? 6 : 2,
-                                isActiveScene ? Color.parseColor("#22C55E") : Color.parseColor("#353C4A"));
-                        applyDrawable(keyView, bg);
-                        keyView.setTextColor(Color.WHITE);
-                        keyView.setTextSize(15);
-                        keyView.setText(sub.length() == 0 ? label : (label + "\n" + sub));
+                        if (isMuted) {
+                            if ("mic".equals(iconKey)) {
+                                iconKey = "mic_off";
+                            } else if ("volume".equals(iconKey) || "volume_up".equals(iconKey) || "volume_down".equals(iconKey)) {
+                                iconKey = "volume_x";
+                            }
+                        }
 
-                        keyView.setOnTouchListener(new View.OnTouchListener() {
+                        Bitmap bgBitmap = bgImageStr.length() > 0
+                                ? getCachedKeyBitmap(btnId + "_" + bgImageStr.hashCode(), bgImageStr)
+                                : null;
+
+                        if (bgBitmap != null) {
+                            OxusKeyImageView bgView = new OxusKeyImageView(this);
+                            bgView.setImage(bgBitmap, cornerPx);
+                            keyFrame.addView(bgView, new FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                            ));
+
+                            View scrimView = new View(this);
+                            GradientDrawable scrimBg = new GradientDrawable();
+                            scrimBg.setCornerRadius(cornerPx);
+                            if (isMuted) {
+                                scrimBg.setColor(Color.parseColor("#99B91C1C"));
+                            } else if (hideIcon && hideLabel) {
+                                scrimBg.setColor(Color.parseColor("#20000000"));
+                            } else {
+                                scrimBg.setColor(Color.parseColor("#73000000"));
+                            }
+                            scrimBg.setStroke(isActiveScene ? dp(3) : 2,
+                                    isActiveScene ? Color.parseColor("#22C55E") : Color.parseColor("#454E5E"));
+                            applyDrawable(scrimView, scrimBg);
+                            keyFrame.addView(scrimView, new FrameLayout.LayoutParams(
+                                    FrameLayout.LayoutParams.MATCH_PARENT,
+                                    FrameLayout.LayoutParams.MATCH_PARENT
+                            ));
+                        } else {
+                            GradientDrawable solidBg = new GradientDrawable();
+                            solidBg.setCornerRadius(cornerPx);
+                            int fillColor = isMuted
+                                    ? Color.parseColor("#B91C1C")
+                                    : parseColorSafe(colorHex, "#232832");
+                            solidBg.setColor(fillColor);
+                            solidBg.setStroke(isActiveScene ? dp(3) : 2,
+                                    isActiveScene ? Color.parseColor("#22C55E") : Color.parseColor("#353C4A"));
+                            applyDrawable(keyFrame, solidBg);
+                        }
+
+                        LinearLayout keyContent = new LinearLayout(this);
+                        keyContent.setOrientation(LinearLayout.VERTICAL);
+                        keyContent.setGravity(Gravity.CENTER);
+                        keyContent.setPadding(padPx, padPx, padPx, padPx);
+                        keyFrame.addView(keyContent, new FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT
+                        ));
+
+                        if (!hideIcon) {
+                            OxusIconView iconView = new OxusIconView(this);
+                            iconView.setIcon(iconKey, Color.WHITE);
+                            LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(iconSizePx, iconSizePx);
+                            iconLp.setMargins(0, 0, 0, hideLabel ? 0 : dp(6));
+                            iconView.setLayoutParams(iconLp);
+                            keyContent.addView(iconView);
+                        }
+
+                        if (!hideLabel) {
+                            TextView tvLabel = new TextView(this);
+                            tvLabel.setText(label);
+                            tvLabel.setTextColor(Color.WHITE);
+                            tvLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, cols >= 6 ? 12 : 13);
+                            tvLabel.setTypeface(Typeface.DEFAULT_BOLD);
+                            tvLabel.setGravity(Gravity.CENTER);
+                            tvLabel.setSingleLine(true);
+                            tvLabel.setEllipsize(TextUtils.TruncateAt.END);
+                            keyContent.addView(tvLabel);
+
+                            if (sub.length() > 0) {
+                                TextView tvSub = new TextView(this);
+                                tvSub.setText(sub);
+                                tvSub.setTextColor(Color.parseColor("#E5E9F0"));
+                                tvSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+                                tvSub.setGravity(Gravity.CENTER);
+                                tvSub.setSingleLine(true);
+                                tvSub.setEllipsize(TextUtils.TruncateAt.END);
+                                tvSub.setPadding(0, dp(2), 0, 0);
+                                keyContent.addView(tvSub);
+                            }
+                        }
+
+                        keyFrame.setOnTouchListener(new View.OnTouchListener() {
                             @Override
                             public boolean onTouch(View v, MotionEvent event) {
                                 int action = event.getAction();
                                 if (action == MotionEvent.ACTION_DOWN) {
-                                    v.setAlpha(0.75f);
+                                    v.setAlpha(0.72f);
                                     triggerButton(btnData);
                                     return true;
                                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
@@ -413,7 +536,7 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
                             }
                         });
                     }
-                    rowLayout.addView(keyView);
+                    rowLayout.addView(keyFrame);
                 }
                 deckContainer.addView(rowLayout);
             }

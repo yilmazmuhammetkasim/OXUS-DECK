@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Copy, Plus, Trash2, Upload, Volume2, Keyboard } from 'lucide-react';
+import { Copy, Image as ImageIcon, Plus, Trash2, Upload, Volume2, Keyboard, X } from 'lucide-react';
 import {
   ActionType,
   BuiltinSoundId,
@@ -121,6 +121,48 @@ export const ButtonInspector: React.FC<ButtonInspectorProps> = ({
       }
     };
     reader.readAsDataURL(file);
+  };
+
+  const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    const objectUrl = URL.createObjectURL(file);
+    const img = new window.Image();
+    img.onload = () => {
+      try {
+        const targetSize = 160;
+        const canvas = document.createElement('canvas');
+        canvas.width = targetSize;
+        canvas.height = targetSize;
+        const ctx = canvas.getContext('2d');
+        if (ctx) {
+          ctx.fillStyle = '#0D0F12';
+          ctx.fillRect(0, 0, targetSize, targetSize);
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = 'high';
+
+          // Center-crop (cover) so any aspect ratio fills the keycap cleanly
+          const minSide = Math.min(img.width, img.height);
+          const sx = Math.floor((img.width - minSide) / 2);
+          const sy = Math.floor((img.height - minSide) / 2);
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, targetSize, targetSize);
+
+          const optimizedDataUrl = canvas.toDataURL('image/jpeg', 0.82);
+          onUpdateButton({
+            ...button,
+            backgroundImage: optimizedDataUrl,
+          });
+        }
+      } finally {
+        URL.revokeObjectURL(objectUrl);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+    };
+    img.src = objectUrl;
   };
 
   const addMacroStep = () => {
@@ -576,6 +618,80 @@ export const ButtonInspector: React.FC<ButtonInspectorProps> = ({
                 />
               );
             })}
+          </div>
+        </div>
+
+        {/* Custom Key Background Image (auto-resized to 160x160) */}
+        <div className="pt-4 border-t border-[#222630] flex flex-col gap-3">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-medium text-[#CBD5E1]">Tuş Arka Plan Resmi</span>
+            {button.backgroundImage && (
+              <button
+                type="button"
+                onClick={() =>
+                  onUpdateButton({
+                    ...button,
+                    backgroundImage: undefined,
+                    hideIcon: false,
+                    hideLabel: false,
+                  })
+                }
+                className="flex items-center gap-1 text-[11px] text-[#9AA4B2] hover:text-[#EF4444] transition-colors"
+              >
+                <X className="w-3 h-3" />
+                Kaldır
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-3">
+            <div className="w-12 h-12 rounded-lg border border-[#282E3A] bg-[#0D0F12] overflow-hidden shrink-0 flex items-center justify-center">
+              {button.backgroundImage ? (
+                <img
+                  src={button.backgroundImage}
+                  alt="Tuş arka planı"
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <ImageIcon className="w-5 h-5 text-[#4B5563]" />
+              )}
+            </div>
+            <div className="flex-1 min-w-0">
+              <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-[#232832] hover:bg-[#2E3442] text-white cursor-pointer transition-colors">
+                <Upload className="w-3.5 h-3.5" />
+                {button.backgroundImage ? 'Resmi Değiştir' : 'Bilgisayardan Resim Seç'}
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleImageUpload}
+                  className="hidden"
+                />
+              </label>
+              <p className="text-[11px] text-[#7A8494] mt-1">
+                Otomatik 160×160 px boyutuna küçültülür.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 pt-1">
+            <label className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!button.hideIcon}
+                onChange={(e) => updateField('hideIcon', !e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#F97316]"
+              />
+              İkonu Göster
+            </label>
+            <label className="flex items-center gap-2 text-xs text-[#CBD5E1] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={!button.hideLabel}
+                onChange={(e) => updateField('hideLabel', !e.target.checked)}
+                className="w-3.5 h-3.5 accent-[#F97316]"
+              />
+              Yazıyı Göster
+            </label>
           </div>
         </div>
 

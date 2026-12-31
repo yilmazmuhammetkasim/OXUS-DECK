@@ -329,20 +329,46 @@ export const DeckCanvas: React.FC<DeckCanvasProps> = ({
                     }`}
                     style={{ backgroundColor: surfaceColor }}
                   >
-                    <OxusIcon
-                      name={isMutedAudio ? 'mic_off' : btn.icon}
-                      className="w-6 h-6 text-white shrink-0"
-                    />
-                    <div className="w-full min-w-0">
-                      <div className="text-xs sm:text-[13px] font-semibold text-white truncate leading-tight">
-                        {btn.label}
-                      </div>
-                      {statusText && (
-                        <div className="text-[10px] font-mono tabular-nums text-white/80 truncate mt-0.5">
-                          {statusText}
+                    {btn.backgroundImage && (
+                      <>
+                        <img
+                          src={btn.backgroundImage}
+                          alt=""
+                          className="absolute inset-0 w-full h-full object-cover pointer-events-none"
+                        />
+                        <div
+                          className="absolute inset-0 pointer-events-none"
+                          style={{
+                            backgroundColor:
+                              isMutedAudio || isHiddenSource
+                                ? 'rgba(153, 27, 27, 0.62)'
+                                : isDoubleTapArmed
+                                ? 'rgba(217, 119, 6, 0.62)'
+                                : btn.hideIcon && btn.hideLabel
+                                ? 'rgba(0, 0, 0, 0.12)'
+                                : 'rgba(0, 0, 0, 0.45)',
+                          }}
+                        />
+                      </>
+                    )}
+                    {!btn.hideIcon && (
+                      <OxusIcon
+                        name={isMutedAudio ? 'mic_off' : btn.icon}
+                        className="relative z-10 w-6 h-6 text-white shrink-0"
+                      />
+                    )}
+                    {!btn.hideLabel && (
+                      <div className="relative z-10 w-full min-w-0">
+                        <div className="text-xs sm:text-[13px] font-semibold text-white truncate leading-tight">
+                          {btn.label}
                         </div>
-                      )}
-                    </div>
+                        {statusText && (
+                          <div className="text-[10px] font-mono tabular-nums text-white/85 truncate mt-0.5">
+                            {statusText}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </button>
                 );
               })}

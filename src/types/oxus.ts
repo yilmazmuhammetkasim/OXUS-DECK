@@ -87,6 +87,9 @@ export interface DeckButton {
   sublabel?: string;
   icon: IconKey;
   color: string;
+  backgroundImage?: string;
+  hideIcon?: boolean;
+  hideLabel?: boolean;
   actionType: ActionType;
   requireDoubleTap?: boolean;
   // Action specific fields

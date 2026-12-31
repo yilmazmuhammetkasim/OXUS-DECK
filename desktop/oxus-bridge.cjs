@@ -23,6 +23,7 @@ class OxusDesktopBridge {
     this.usbForwardClient = null;
     this.usbReconnectTimer = null;
     this.usbKeepaliveTimer = null;
+    this.psWorker = null;
     this.obsWs = null;
     this.obsReqId = 1;
     this.obsState = {
@@ -150,6 +151,7 @@ class OxusDesktopBridge {
       }, 2500);
     });
 
+    this.initWindowsInputWorker();
     this.connectObs();
   }
 
@@ -157,6 +159,15 @@ class OxusDesktopBridge {
     if (this.udpInterval) clearInterval(this.udpInterval);
     this.clearUsbTimers();
     this.closeUsbForwardClient();
+    if (this.psWorker) {
+      try {
+        this.psWorker.stdin.end();
+        this.psWorker.kill();
+      } catch {
+        // ignore
+      }
+      this.psWorker = null;
+    }
     try {
       if (this.udp) this.udp.close();
       if (this.obsWs) this.obsWs.close();
@@ -268,18 +279,60 @@ class OxusDesktopBridge {
     );
   }
 
-  runPowerShell(script) {
+  initWindowsInputWorker() {
     if (process.platform !== 'win32') return;
-    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    if (this.psWorker && !this.psWorker.killed && this.psWorker.stdin && !this.psWorker.stdin.destroyed) {
+      return;
+    }
+    try {
+      const worker = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-NoLogo', '-NonInteractive', '-Command', '-'],
+        {
+          windowsHide: true,
+          stdio: ['pipe', 'ignore', 'ignore'],
+        }
+      );
+
+      worker.on('error', () => {
+        if (this.psWorker === worker) this.psWorker = null;
+      });
+      worker.on('exit', () => {
+        if (this.psWorker === worker) this.psWorker = null;
+      });
+
+      // Compile user32.dll keybd_event and cache COM helpers ONCE at startup (~0ms per tap afterward)
+      const bootstrap = [
+        "Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class OxusKey { [DllImport(\"user32.dll\")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); public static void Tap(byte vk) { keybd_event(vk, 0, 0, UIntPtr.Zero); keybd_event(vk, 0, 2, UIntPtr.Zero); } }'",
+        '$global:oxusWsh = New-Object -ComObject WScript.Shell',
+        '$global:oxusShell = New-Object -ComObject Shell.Application',
+      ].join('\r\n');
+
+      worker.stdin.write(bootstrap + '\r\n');
+      this.psWorker = worker;
+    } catch {
+      this.psWorker = null;
+    }
+  }
+
+  sendToPowerShellWorker(commandLine) {
+    if (process.platform !== 'win32') return;
+    this.initWindowsInputWorker();
+    if (this.psWorker && this.psWorker.stdin && !this.psWorker.stdin.destroyed) {
+      try {
+        this.psWorker.stdin.write(commandLine + '\r\n');
+        return;
+      } catch {
+        this.psWorker = null;
+      }
+    }
+    // Fallback if persistent worker failed
+    const encoded = Buffer.from(commandLine, 'utf16le').toString('base64');
     exec(`powershell -NoProfile -NonInteractive -EncodedCommand ${encoded}`);
   }
 
   sendVirtualKey(vkCode) {
-    this.runPowerShell(`
-      Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public class K { [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo); }'
-      [K]::keybd_event(${vkCode}, 0, 0, [UIntPtr]::Zero)
-      [K]::keybd_event(${vkCode}, 0, 2, [UIntPtr]::Zero)
-    `);
+    this.sendToPowerShellWorker(`[OxusKey]::Tap(${Number(vkCode)})`);
   }
 
   executeAction(btn) {
@@ -330,8 +383,8 @@ class OxusDesktopBridge {
             .replace(/Shift\+/gi, '+')
             .replace(/Alt\+/gi, '%')
             .toLowerCase();
-          this.runPowerShell(
-            `$ws = New-Object -ComObject WScript.Shell; $ws.SendKeys('${keys.replace(/'/g, "''")}')`
+          this.sendToPowerShellWorker(
+            `$global:oxusWsh.SendKeys('${keys.replace(/'/g, "''")}')`
           );
         }
         break;
@@ -339,11 +392,9 @@ class OxusDesktopBridge {
         if (btn.systemCommand === 'lock_pc' && process.platform === 'win32') {
           exec('rundll32.exe user32.dll,LockWorkStation');
         } else if (btn.systemCommand === 'screenshot') {
-          this.runPowerShell(
-            `Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.SendKeys]::SendWait('+{PRTSC}')`
-          );
+          this.sendVirtualKey(0x2c); // VK_SNAPSHOT (PrintScreen) — instant
         } else if (btn.systemCommand === 'show_desktop') {
-          this.runPowerShell(`(New-Object -ComObject Shell.Application).MinimizeAll()`);
+          this.sendToPowerShellWorker('$global:oxusShell.MinimizeAll()');
         }
         break;
       case 'macro':

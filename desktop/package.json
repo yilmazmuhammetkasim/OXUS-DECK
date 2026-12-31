@@ -38,14 +38,17 @@
           "target": "portable",
           "arch": ["x64"]
         }
-      ],
-      "artifactName": "OXUS-DECK-${version}-${target}.${ext}"
+      ]
     },
     "nsis": {
+      "artifactName": "OXUS-DECK-${version}-Setup.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true
+    },
+    "portable": {
+      "artifactName": "OXUS-DECK-${version}-Portable.${ext}"
     }
   }
 }

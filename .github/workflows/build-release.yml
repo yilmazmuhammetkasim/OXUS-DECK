@@ -24,7 +24,7 @@ jobs:
           make_latest: true
           body: |
             ## OXUS DECK v1.0.0
-            - **Windows PC:** `OXUS-DECK-1.0.0-nsis.exe` (Kurulum) veya `OXUS-DECK-1.0.0-portable.exe` (Kurulumsuz)
+            - **Windows PC:** `OXUS-DECK-1.0.0-Setup.exe` (Kurulum) veya `OXUS-DECK-1.0.0-Portable.exe` (Kurulumsuz)
             - **Android (4.4 → 15+):** `OXUS-DECK.apk`
 
   build-windows-exe:

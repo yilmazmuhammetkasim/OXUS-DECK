@@ -5,24 +5,46 @@ on:
     branches: [ main, master ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
+  prepare-release:
+    name: Prepare GitHub Release (v1.0.0)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Create or update OXUS DECK v1.0.0 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0
+          name: OXUS DECK v1.0.0
+          make_latest: true
+          body: |
+            ## OXUS DECK v1.0.0
+            - **Windows PC:** `OXUS-DECK-1.0.0-nsis.exe` (Kurulum) veya `OXUS-DECK-1.0.0-portable.exe` (Kurulumsuz)
+            - **Android (4.4 → 15+):** `OXUS-DECK.apk`
+
   build-windows-exe:
     name: Build Windows Installer (.exe)
+    needs: prepare-release
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20
+      - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
 
       - name: Build OXUS DECK UI
         env:
           ELECTRON_BUILD: "true"
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run build
 
       - name: Copy UI into Electron desktop app
@@ -33,18 +55,22 @@ jobs:
 
       - name: Build Windows Setup & Portable .exe
         working-directory: ./desktop
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
         run: |
-          npm install
+          npm install --legacy-peer-deps
           npm run dist:win
 
-      - name: Upload OXUS DECK Windows .exe
-        uses: actions/upload-artifact@v4
+      - name: Attach Windows .exe to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: OXUS-DECK-Windows-EXE
-          path: desktop/release/*.exe
+          tag_name: v1.0.0
+          files: desktop/release/*.exe
+          fail_on_unmatched_files: true
 
   build-android-apk:
     name: Build Android 4.4+ APK (.apk)
+    needs: prepare-release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -67,8 +93,9 @@ jobs:
           gradle assembleDebug
           cp app/build/outputs/apk/debug/app-debug.apk OXUS-DECK.apk
 
-      - name: Upload OXUS DECK Android .apk
-        uses: actions/upload-artifact@v4
+      - name: Attach Android .apk to GitHub Release
+        uses: softprops/action-gh-release@v2
         with:
-          name: OXUS-DECK-Android-APK
-          path: android-app/OXUS-DECK.apk
+          tag_name: v1.0.0
+          files: android-app/OXUS-DECK.apk
+          fail_on_unmatched_files: true

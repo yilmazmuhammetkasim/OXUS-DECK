@@ -2,6 +2,7 @@
   "name": "oxus-deck-desktop",
   "productName": "OXUS DECK",
   "version": "1.0.0",
+  "author": "OXUS DECK",
   "description": "OXUS DECK — OBS, Soundboard, Medya ve Windows PC Kontrol Uygulamasi",
   "main": "main.cjs",
   "scripts": {

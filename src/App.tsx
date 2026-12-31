@@ -39,6 +39,7 @@ declare global {
       syncWorkspace: (workspace: OxusWorkspace) => Promise<{ ok: boolean; connectedDevices?: number }>;
       triggerButton: (button: DeckButton) => Promise<{ ok: boolean }>;
       getHostInfo: () => Promise<{ ip: string; port: number }>;
+      connectUsb: () => Promise<{ ok: boolean; deviceId?: string; message: string }>;
     };
   }
 }

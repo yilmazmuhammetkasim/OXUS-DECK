@@ -4,7 +4,7 @@ const http = require('http');
 const os = require('os');
 const dgram = require('dgram');
 const crypto = require('crypto');
-const { exec } = require('child_process');
+const { exec, execFile } = require('child_process');
 const WebSocket = require('ws');
 
 class OxusDesktopBridge {
@@ -80,8 +80,13 @@ class OxusDesktopBridge {
     this.wss = new WebSocket.Server({ server: this.server });
     this.wss.on('connection', (ws, req) => {
       try {
+        const remoteIp = (req.socket && req.socket.remoteAddress) || '';
+        const isLocalUsb =
+          remoteIp === '127.0.0.1' ||
+          remoteIp === '::1' ||
+          remoteIp === '::ffff:127.0.0.1';
         const urlObj = new URL(req.url, `http://localhost:${port}`);
-        if (urlObj.searchParams.get('pin') !== this.getPin()) {
+        if (!isLocalUsb && urlObj.searchParams.get('pin') !== this.getPin()) {
           ws.close(4001, 'PIN hatali');
           return;
         }
@@ -314,6 +319,84 @@ class OxusDesktopBridge {
         }
         break;
     }
+  }
+
+  getAdbPath() {
+    const candidates = [
+      path.join(__dirname.replace('app.asar', 'app.asar.unpacked'), 'bin', 'adb', 'adb.exe'),
+      path.join(__dirname, 'bin', 'adb', 'adb.exe'),
+    ];
+    for (const p of candidates) {
+      if (fs.existsSync(p)) return p;
+    }
+    return 'adb';
+  }
+
+  connectUsbDevice() {
+    const adbPath = this.getAdbPath();
+    const port = this.getPort();
+    return new Promise((resolve) => {
+      execFile(adbPath, ['devices'], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
+        if (err) {
+          resolve({
+            ok: false,
+            message: 'USB sürücüsü (ADB) başlatılamadı. Kablonuzu ve USB Hata Ayıklama ayarını kontrol edin.',
+          });
+          return;
+        }
+        const lines = String(stdout || '')
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter((l) => l && !l.startsWith('List of devices') && !l.startsWith('*'));
+
+        if (lines.length === 0) {
+          resolve({
+            ok: false,
+            message: 'USB ile bağlı Android cihaz bulunamadı. Kabloyu takıp USB Hata Ayıklamayı açın.',
+          });
+          return;
+        }
+
+        const unauthorized = lines.find((l) => l.includes('unauthorized'));
+        if (unauthorized) {
+          resolve({
+            ok: false,
+            message: 'Tablette çıkan "USB Hata Ayıklamaya İzin Ver" uyarısını onaylayın ve tekrar basın.',
+          });
+          return;
+        }
+
+        const readyLine = lines.find((l) => /\sdevice$/.test(l));
+        if (!readyLine) {
+          resolve({
+            ok: false,
+            message: 'Cihaz hazır değil. USB kablosunu çıkarıp tekrar takın.',
+          });
+          return;
+        }
+
+        const deviceId = readyLine.split(/\s+/)[0];
+        execFile(
+          adbPath,
+          ['-s', deviceId, 'reverse', `tcp:${port}`, `tcp:${port}`],
+          { windowsHide: true, timeout: 8000 },
+          (revErr) => {
+            if (revErr) {
+              resolve({
+                ok: false,
+                message: 'USB köprüsü kurulamadı. Tablette USB Hata Ayıklamanın açık olduğundan emin olun.',
+              });
+              return;
+            }
+            resolve({
+              ok: true,
+              deviceId,
+              message: `USB bağlantısı kuruldu (${deviceId}). Şimdi tablette "USB ile Bağlan" butonuna dokunun.`,
+            });
+          }
+        );
+      });
+    });
   }
 }
 

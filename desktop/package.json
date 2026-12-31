@@ -26,7 +26,11 @@
       "main.cjs",
       "preload.cjs",
       "oxus-bridge.cjs",
-      "renderer/**/*"
+      "renderer/**/*",
+      "bin/**/*"
+    ],
+    "asarUnpack": [
+      "bin/**/*"
     ],
     "win": {
       "target": [

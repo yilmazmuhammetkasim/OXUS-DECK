@@ -149,18 +149,47 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
         body.setPadding(0, 14, 0, 22);
         box.addView(body);
 
+        LinearLayout btnRow = new LinearLayout(this);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        btnRow.setGravity(Gravity.CENTER);
+
+        Button usbBtn = new Button(this);
+        usbBtn.setText("USB ile Baglan");
+        usbBtn.setTextColor(Color.WHITE);
+        usbBtn.setBackgroundColor(Color.parseColor("#F97316"));
+        usbBtn.setPadding(24, 12, 24, 12);
+        usbBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                String pin = sp.getString("pin", "482916");
+                sp.edit().putString("ip", "127.0.0.1").putInt("port", 9845).apply();
+                tvStatus.setText("USB uzerinden baglaniyor...");
+                connection.connect("127.0.0.1", 9845, pin);
+            }
+        });
+        LinearLayout.LayoutParams usbLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+        );
+        usbLp.setMargins(0, 0, 14, 0);
+        usbBtn.setLayoutParams(usbLp);
+        btnRow.addView(usbBtn);
+
         Button pairNow = new Button(this);
-        pairNow.setText("Manuel IP / PIN ile Baglan");
+        pairNow.setText("IP / PIN Gir");
         pairNow.setTextColor(Color.WHITE);
-        pairNow.setBackgroundColor(Color.parseColor("#F97316"));
-        pairNow.setPadding(28, 12, 28, 12);
+        pairNow.setBackgroundColor(Color.parseColor("#232832"));
+        pairNow.setPadding(24, 12, 24, 12);
         pairNow.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
                 showPairDialog();
             }
         });
-        box.addView(pairNow);
+        btnRow.addView(pairNow);
+
+        box.addView(btnRow);
 
         deckContainer.addView(box);
     }

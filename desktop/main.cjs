@@ -47,6 +47,10 @@ app.whenReady().then(() => {
     };
   });
 
+  ipcMain.handle('oxus:connect-usb', () => {
+    return bridge.connectUsbDevice();
+  });
+
   createWindow();
 
   app.on('activate', () => {

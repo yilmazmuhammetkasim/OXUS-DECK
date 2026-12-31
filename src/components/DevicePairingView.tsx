@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import QRCode from 'qrcode';
-import { Check, Copy, RefreshCw, Smartphone, Usb, Wifi } from 'lucide-react';
+import { RefreshCw, Smartphone, Usb, Wifi } from 'lucide-react';
 import { DeviceSettings } from '../types/oxus';
 
 interface DevicePairingViewProps {
@@ -14,11 +14,35 @@ export const DevicePairingView: React.FC<DevicePairingViewProps> = ({
 }) => {
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [usbBusy, setUsbBusy] = useState(false);
+  const [usbFeedback, setUsbFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
   const effectiveHost =
     device.connectionMode === 'usb_adb' ? '127.0.0.1' : device.pcHostIp;
   const pairUri = `oxus://pair?host=${effectiveHost}&port=${device.serverPort}&pin=${device.pairingPin}&mode=${device.connectionMode}`;
-  const adbCommand = `adb reverse tcp:${device.serverPort} tcp:${device.serverPort}`;
+
+  const handleConnectUsb = async () => {
+    setUsbBusy(true);
+    setUsbFeedback(null);
+    try {
+      if (window.oxusDesktop?.connectUsb) {
+        const res = await window.oxusDesktop.connectUsb();
+        setUsbFeedback({ ok: res.ok, text: res.message });
+      } else {
+        setUsbFeedback({
+          ok: false,
+          text: 'USB tek tıkla bağlantı özelliği yalnızca kurulu Windows OXUS DECK uygulamasında çalışır.',
+        });
+      }
+    } catch {
+      setUsbFeedback({
+        ok: false,
+        text: 'USB taraması sırasında beklenmeyen bir hata oluştu.',
+      });
+    } finally {
+      setUsbBusy(false);
+    }
+  };
 
   useEffect(() => {
     QRCode.toDataURL(pairUri, {
@@ -153,35 +177,38 @@ export const DevicePairingView: React.FC<DevicePairingViewProps> = ({
             </div>
 
             {device.connectionMode === 'usb_adb' && (
-              <div className="p-4 rounded-lg bg-[#0D0F12] border border-[#262B35]">
-                <div className="flex items-center justify-between gap-2 mb-2">
-                  <span className="text-xs font-semibold text-[#ECEFF4]">
-                    USB Kablo Köprü Komutu
-                  </span>
+              <div className="p-4 rounded-lg bg-[#0D0F12] border border-[#262B35] flex flex-col gap-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <div className="text-sm font-semibold text-[#ECEFF4]">
+                      Tek Tıkla USB Bağlantısı
+                    </div>
+                    <p className="text-xs text-[#8B95A5] mt-0.5">
+                      Tabletinizi USB kablo ile takın (USB Hata Ayıklama açık olsun) ve butona basın.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => copyText('adb', adbCommand)}
-                    className="flex items-center gap-1 text-xs text-[#F97316] hover:text-[#FB923C]"
+                    disabled={usbBusy}
+                    onClick={handleConnectUsb}
+                    className="flex items-center gap-2 px-4 py-2 text-xs font-semibold rounded-lg bg-[#F97316] hover:bg-[#EA580C] disabled:opacity-60 text-white transition-colors whitespace-nowrap shrink-0"
                   >
-                    {copiedKey === 'adb' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5" />
-                        Kopyalandı
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        Kopyala
-                      </>
-                    )}
+                    <Usb className="w-3.5 h-3.5" />
+                    {usbBusy ? 'Cihaz Taranıyor...' : 'USB Cihazı Tara ve Bağla'}
                   </button>
                 </div>
-                <code className="block text-xs font-mono text-[#CBD5E1] bg-[#14171C] px-3 py-2 rounded border border-[#222630]">
-                  {adbCommand}
-                </code>
-                <p className="text-xs text-[#8B95A5] mt-2">
-                  Cihazınızda USB Hata Ayıklama açıkken bu komutu çalıştırdıktan sonra Android uygulamasında IP alanına <span className="font-mono text-[#CBD5E1]">127.0.0.1</span> yazmanız yeterlidir.
-                </p>
+
+                {usbFeedback && (
+                  <div
+                    className={`text-xs px-3 py-2 rounded-md border ${
+                      usbFeedback.ok
+                        ? 'bg-[#16A34A]/10 border-[#16A34A]/40 text-[#4ADE80]'
+                        : 'bg-[#F97316]/10 border-[#F97316]/40 text-[#FDBA74]'
+                    }`}
+                  >
+                    {usbFeedback.text}
+                  </div>
+                )}
               </div>
             )}
 

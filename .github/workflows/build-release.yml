@@ -53,6 +53,17 @@ jobs:
           if (Test-Path desktop/renderer) { Remove-Item -Recurse -Force desktop/renderer }
           Copy-Item -Recurse -Force dist desktop/renderer
 
+      - name: Bundle Android ADB for 1-click USB connection
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path desktop/bin/adb | Out-Null
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile "platform-tools.zip"
+          Expand-Archive -Path "platform-tools.zip" -DestinationPath "pt_temp" -Force
+          Copy-Item "pt_temp/platform-tools/adb.exe" "desktop/bin/adb/"
+          Copy-Item "pt_temp/platform-tools/AdbWinApi.dll" "desktop/bin/adb/"
+          Copy-Item "pt_temp/platform-tools/AdbWinUsbApi.dll" "desktop/bin/adb/"
+          Remove-Item -Recurse -Force "pt_temp", "platform-tools.zip"
+
       - name: Build Windows Setup & Portable .exe
         working-directory: ./desktop
         env:

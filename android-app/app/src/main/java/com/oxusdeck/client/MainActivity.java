@@ -63,20 +63,21 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
                 }
             });
 
-            renderWaitingScreen("Ayni Wi-Fi agindaki OXUS DECK bilgisayari araniyor...\n\nBilgisayarda OXUS DECK uygulamasini acin veya sag ustten 'Baglan' butonuna dokunup IP ve PIN girin.");
+            renderWaitingScreen("USB Kablo ile: PC'de OXUS DECK -> Cihaz Baglantisi -> 'USB Cihazi Tara ve Bagla' butonuna basin.\n\nWi-Fi ile: Ayni agda otomatik bulunur veya 'IP / PIN Gir' butonundan baglanin.");
 
             connection = new OxusConnection(this);
+            connection.startUsbServer(9847);
             connection.startUdpDiscovery(9846);
 
             SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
             String savedIp = sp.getString("ip", "");
             int savedPort = sp.getInt("port", 9845);
             String savedPin = sp.getString("pin", "482916");
-            if (savedIp != null && savedIp.length() > 0) {
+            if (savedIp != null && savedIp.length() > 0 && !"127.0.0.1".equals(savedIp)) {
                 tvStatus.setText("Baglaniyor: " + savedIp);
                 connection.connect(savedIp, savedPort, savedPin);
             } else {
-                tvStatus.setText("PC Araniyor...");
+                tvStatus.setText("USB / PC Bekleniyor...");
             }
         } catch (Throwable t) {
             if (tvStatus != null) {
@@ -161,10 +162,14 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
         usbBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
+                connection.startUsbServer(9847);
+                if (connection.isUsbConnected()) {
+                    tvStatus.setText("USB Bagli");
+                    return;
+                }
                 SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
                 String pin = sp.getString("pin", "482916");
-                sp.edit().putString("ip", "127.0.0.1").putInt("port", 9845).apply();
-                tvStatus.setText("USB uzerinden baglaniyor...");
+                tvStatus.setText("USB hazir — PC'de 'USB Cihazi Tara ve Bagla' basin");
                 connection.connect("127.0.0.1", 9845, pin);
             }
         });
@@ -200,20 +205,24 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
         uiHandler.post(new Runnable() {
             @Override
             public void run() {
-                tvStatus.setText("PC Bagli");
+                tvStatus.setText(connection.isUsbConnected() ? "PC Bagli (USB)" : "PC Bagli");
                 tvStatus.setTextColor(Color.parseColor("#22C55E"));
-                connection.sendText("{\"type\":\"hello\",\"device\":\"OXUS Android\"}");
+                if (!connection.isUsbConnected()) {
+                    connection.sendText("{\"type\":\"hello\",\"device\":\"OXUS Android\"}");
+                }
             }
         });
     }
 
     @Override
     public void onDisconnected(final String reason) {
+        if (connection != null && connection.isUsbConnected()) return;
         isConnected = false;
         uiHandler.post(new Runnable() {
             @Override
             public void run() {
-                tvStatus.setText("Bagli degil: " + reason);
+                if (connection != null && connection.isUsbConnected()) return;
+                tvStatus.setText("USB / PC Bekleniyor...");
                 tvStatus.setTextColor(Color.parseColor("#F97316"));
             }
         });
@@ -491,6 +500,7 @@ public class MainActivity extends Activity implements OxusConnection.Listener {
         super.onDestroy();
         if (connection != null) {
             connection.stopUdpDiscovery();
+            connection.stopUsbServer();
             connection.disconnect();
         }
     }

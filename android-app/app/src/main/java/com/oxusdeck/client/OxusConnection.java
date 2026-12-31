@@ -3,17 +3,20 @@ package com.oxusdeck.client;
 import android.util.Base64;
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.net.Socket;
 import java.security.SecureRandom;
 
 /**
- * OXUS DECK Native Java RFC-6455 WebSocket + UDP LAN Discovery Client.
+ * OXUS DECK Native Java RFC-6455 WebSocket + UDP LAN Discovery + USB Forward TCP Bridge.
  * Zero external dependencies — compatible with Android 4.4 (API 19) through Android 15+.
  */
 public class OxusConnection {
@@ -25,15 +28,126 @@ public class OxusConnection {
         void onPcDiscovered(String ip, int port, String hostname);
     }
 
+    private static final int MODE_NONE = 0;
+    private static final int MODE_WS = 1;
+    private static final int MODE_USB_TCP = 2;
+
     private final Listener listener;
     private volatile boolean running = false;
+    private volatile boolean usbServerRunning = false;
+    private volatile int activeMode = MODE_NONE;
+
     private Socket socket;
     private OutputStream out;
     private Thread readerThread;
     private Thread udpThread;
 
+    private ServerSocket usbServerSocket;
+    private Socket usbClientSocket;
+    private OutputStream usbOut;
+    private Thread usbServerThread;
+
     public OxusConnection(Listener listener) {
         this.listener = listener;
+    }
+
+    public boolean isUsbConnected() {
+        return activeMode == MODE_USB_TCP && usbClientSocket != null && !usbClientSocket.isClosed();
+    }
+
+    /**
+     * Listens locally on 127.0.0.1:usbPort for PC connections forwarded via `adb forward`.
+     * Works on every Android version from Android 4.4 KitKat (API 19) through Android 15+.
+     */
+    public void startUsbServer(final int usbPort) {
+        if (usbServerRunning) return;
+        usbServerRunning = true;
+        usbServerThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    usbServerSocket = new ServerSocket();
+                    usbServerSocket.setReuseAddress(true);
+                    usbServerSocket.bind(new InetSocketAddress("127.0.0.1", usbPort));
+
+                    while (usbServerRunning) {
+                        final Socket client = usbServerSocket.accept();
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                handleUsbClient(client);
+                            }
+                        }).start();
+                    }
+                } catch (Throwable ignored) {
+                } finally {
+                    usbServerRunning = false;
+                    closeQuietly(usbServerSocket);
+                    usbServerSocket = null;
+                }
+            }
+        });
+        usbServerThread.start();
+    }
+
+    private void handleUsbClient(final Socket client) {
+        // Close previous WS or USB client cleanly
+        disconnectWsInternal();
+        closeUsbClientInternal();
+
+        try {
+            client.setTcpNoDelay(true);
+            synchronized (this) {
+                usbClientSocket = client;
+                usbOut = new BufferedOutputStream(client.getOutputStream());
+                activeMode = MODE_USB_TCP;
+                running = true;
+            }
+
+            // Immediately send hello so the PC confirms the Android app is open and ready
+            sendUsbLine("{\"type\":\"hello\",\"device\":\"OXUS Android\"}");
+            listener.onConnected();
+
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(client.getInputStream(), "UTF-8")
+            );
+            String line;
+            while (usbServerRunning && (line = reader.readLine()) != null) {
+                String trimmed = line.trim();
+                if (trimmed.length() > 0) {
+                    listener.onMessage(trimmed);
+                }
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            boolean wasCurrent;
+            synchronized (this) {
+                wasCurrent = (usbClientSocket == client);
+                if (wasCurrent) {
+                    usbClientSocket = null;
+                    usbOut = null;
+                    if (activeMode == MODE_USB_TCP) {
+                        activeMode = MODE_NONE;
+                        running = false;
+                    }
+                }
+            }
+            closeQuietly(client);
+            if (wasCurrent && usbServerRunning) {
+                listener.onDisconnected("USB baglantisi koptu");
+            }
+        }
+    }
+
+    public void stopUsbServer() {
+        usbServerRunning = false;
+        closeUsbClientInternal();
+        closeQuietly(usbServerSocket);
+        usbServerSocket = null;
+        if (usbServerThread != null) {
+            usbServerThread.interrupt();
+            usbServerThread = null;
+        }
     }
 
     public void startUdpDiscovery(final int udpPort) {
@@ -78,18 +192,31 @@ public class OxusConnection {
     }
 
     public void connect(final String host, final int port, final String pin) {
-        disconnect();
+        disconnectWsInternal();
+        closeUsbClientInternal();
         running = true;
+        activeMode = MODE_WS;
+
         readerThread = new Thread(new Runnable() {
             @Override
             public void run() {
+                Socket localSocket = null;
                 try {
-                    socket = new Socket();
-                    socket.setTcpNoDelay(true);
-                    socket.connect(new InetSocketAddress(host, port), 4000);
+                    localSocket = new Socket();
+                    localSocket.setTcpNoDelay(true);
+                    localSocket.connect(new InetSocketAddress(host, port), 4000);
 
-                    InputStream in = new BufferedInputStream(socket.getInputStream());
-                    out = new BufferedOutputStream(socket.getOutputStream());
+                    InputStream in = new BufferedInputStream(localSocket.getInputStream());
+                    OutputStream localOut = new BufferedOutputStream(localSocket.getOutputStream());
+
+                    synchronized (OxusConnection.this) {
+                        if (activeMode != MODE_WS) {
+                            closeQuietly(localSocket);
+                            return;
+                        }
+                        socket = localSocket;
+                        out = localOut;
+                    }
 
                     byte[] keyBytes = new byte[16];
                     new SecureRandom().nextBytes(keyBytes);
@@ -102,8 +229,8 @@ public class OxusConnection {
                             "Connection: Upgrade\r\n" +
                             "Sec-WebSocket-Key: " + wsKey + "\r\n" +
                             "Sec-WebSocket-Version: 13\r\n\r\n";
-                    out.write(handshake.getBytes("UTF-8"));
-                    out.flush();
+                    localOut.write(handshake.getBytes("UTF-8"));
+                    localOut.flush();
 
                     ByteArrayOutputStream headerBuf = new ByteArrayOutputStream();
                     int prev = 0, curr;
@@ -121,7 +248,7 @@ public class OxusConnection {
 
                     listener.onConnected();
 
-                    while (running) {
+                    while (running && activeMode == MODE_WS) {
                         int b1 = in.read();
                         if (b1 == -1) break;
                         int opcode = b1 & 0x0F;
@@ -152,20 +279,50 @@ public class OxusConnection {
                         }
                     }
                 } catch (Exception ex) {
-                    listener.onDisconnected(ex.getMessage() != null ? ex.getMessage() : "Baglanti koptu");
+                    if (activeMode == MODE_WS) {
+                        listener.onDisconnected(ex.getMessage() != null ? ex.getMessage() : "Baglanti koptu");
+                    }
                 } finally {
-                    disconnectInternal();
+                    closeQuietly(localSocket);
+                    synchronized (OxusConnection.this) {
+                        if (socket == localSocket) {
+                            socket = null;
+                            out = null;
+                            if (activeMode == MODE_WS) {
+                                activeMode = MODE_NONE;
+                                running = false;
+                            }
+                        }
+                    }
                 }
             }
         });
         readerThread.start();
     }
 
+    private void sendUsbLine(final String text) {
+        synchronized (this) {
+            if (usbOut == null) return;
+            try {
+                String clean = text.replace("\r", "").replace("\n", "") + "\n";
+                usbOut.write(clean.getBytes("UTF-8"));
+                usbOut.flush();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
     public synchronized void sendText(final String text) {
-        if (!running || out == null) return;
+        if (!running) return;
+        final int mode = activeMode;
         new Thread(new Runnable() {
             @Override
             public void run() {
+                if (mode == MODE_USB_TCP) {
+                    sendUsbLine(text);
+                    return;
+                }
+                if (mode != MODE_WS) return;
                 try {
                     byte[] payload = text.getBytes("UTF-8");
                     byte[] mask = new byte[4];
@@ -190,7 +347,7 @@ public class OxusConnection {
                         frame.write(payload[i] ^ mask[i % 4]);
                     }
                     synchronized (OxusConnection.this) {
-                        if (out != null) {
+                        if (out != null && activeMode == MODE_WS) {
                             out.write(frame.toByteArray());
                             out.flush();
                         }
@@ -203,15 +360,34 @@ public class OxusConnection {
 
     public void disconnect() {
         running = false;
-        disconnectInternal();
+        activeMode = MODE_NONE;
+        disconnectWsInternal();
+        closeUsbClientInternal();
     }
 
-    private void disconnectInternal() {
-        try {
-            if (socket != null) socket.close();
-        } catch (Exception ignored) {
-        }
+    private synchronized void disconnectWsInternal() {
+        closeQuietly(socket);
         socket = null;
         out = null;
+    }
+
+    private synchronized void closeUsbClientInternal() {
+        closeQuietly(usbClientSocket);
+        usbClientSocket = null;
+        usbOut = null;
+    }
+
+    private void closeQuietly(Socket s) {
+        try {
+            if (s != null) s.close();
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void closeQuietly(ServerSocket ss) {
+        try {
+            if (ss != null) ss.close();
+        } catch (Throwable ignored) {
+        }
     }
 }

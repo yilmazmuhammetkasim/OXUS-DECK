@@ -1,11 +1,14 @@
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
+const net = require('net');
 const os = require('os');
 const dgram = require('dgram');
 const crypto = require('crypto');
-const { exec, execFile } = require('child_process');
+const { exec, execFile, spawn } = require('child_process');
 const WebSocket = require('ws');
+
+const USB_FORWARD_PORT = 9847;
 
 class OxusDesktopBridge {
   constructor(userDataDir) {
@@ -17,6 +20,9 @@ class OxusDesktopBridge {
     this.udp = null;
     this.udpInterval = null;
     this.tablets = new Set();
+    this.usbForwardClient = null;
+    this.usbReconnectTimer = null;
+    this.usbKeepaliveTimer = null;
     this.obsWs = null;
     this.obsReqId = 1;
     this.obsState = {
@@ -41,9 +47,9 @@ class OxusDesktopBridge {
   getLocalIp() {
     const nets = os.networkInterfaces();
     for (const name of Object.keys(nets)) {
-      for (const net of nets[name] || []) {
-        if (net.family === 'IPv4' && !net.internal) {
-          return net.address;
+      for (const netInfo of nets[name] || []) {
+        if (netInfo.family === 'IPv4' && !netInfo.internal) {
+          return netInfo.address;
         }
       }
     }
@@ -79,9 +85,10 @@ class OxusDesktopBridge {
 
     this.wss = new WebSocket.Server({ server: this.server });
     this.wss.on('connection', (ws, req) => {
+      let isLocalUsb = false;
       try {
         const remoteIp = (req.socket && req.socket.remoteAddress) || '';
-        const isLocalUsb =
+        isLocalUsb =
           remoteIp === '127.0.0.1' ||
           remoteIp === '::1' ||
           remoteIp === '::ffff:127.0.0.1';
@@ -94,9 +101,24 @@ class OxusDesktopBridge {
         // allow local connect
       }
 
-      this.tablets.add(ws);
-      this.sendActiveProfile(ws);
-      ws.send(JSON.stringify({ type: 'obs_state', ...this.obsState }));
+      const client = {
+        transport: isLocalUsb ? 'usb-reverse' : 'wifi',
+        isOpen: () => ws.readyState === WebSocket.OPEN,
+        send: (str) => {
+          if (ws.readyState === WebSocket.OPEN) ws.send(str);
+        },
+        close: () => {
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+        },
+      };
+
+      this.tablets.add(client);
+      this.sendActiveProfile(client);
+      client.send(JSON.stringify({ type: 'obs_state', ...this.obsState }));
 
       ws.on('message', (raw) => {
         try {
@@ -109,7 +131,7 @@ class OxusDesktopBridge {
         }
       });
 
-      ws.on('close', () => this.tablets.delete(ws));
+      ws.on('close', () => this.tablets.delete(client));
     });
 
     this.server.listen(port, '0.0.0.0');
@@ -133,6 +155,8 @@ class OxusDesktopBridge {
 
   stop() {
     if (this.udpInterval) clearInterval(this.udpInterval);
+    this.clearUsbTimers();
+    this.closeUsbForwardClient();
     try {
       if (this.udp) this.udp.close();
       if (this.obsWs) this.obsWs.close();
@@ -143,6 +167,25 @@ class OxusDesktopBridge {
     }
   }
 
+  clearUsbTimers() {
+    if (this.usbReconnectTimer) {
+      clearInterval(this.usbReconnectTimer);
+      this.usbReconnectTimer = null;
+    }
+    if (this.usbKeepaliveTimer) {
+      clearInterval(this.usbKeepaliveTimer);
+      this.usbKeepaliveTimer = null;
+    }
+  }
+
+  closeUsbForwardClient() {
+    if (this.usbForwardClient) {
+      this.tablets.delete(this.usbForwardClient);
+      this.usbForwardClient.close();
+      this.usbForwardClient = null;
+    }
+  }
+
   syncWorkspace(workspace) {
     this.workspace = workspace;
     try {
@@ -150,24 +193,24 @@ class OxusDesktopBridge {
     } catch {
       // ignore write failures
     }
-    this.tablets.forEach((ws) => this.sendActiveProfile(ws));
+    this.tablets.forEach((client) => this.sendActiveProfile(client));
     return { ok: true, connectedDevices: this.tablets.size };
   }
 
-  sendActiveProfile(ws) {
-    if (!this.workspace || !this.workspace.profiles || ws.readyState !== WebSocket.OPEN) return;
+  sendActiveProfile(client) {
+    if (!this.workspace || !this.workspace.profiles || !client || !client.isOpen()) return;
     const active =
       this.workspace.profiles.find((p) => p.id === this.workspace.activeProfileId) ||
       this.workspace.profiles[0];
     if (active) {
-      ws.send(JSON.stringify({ type: 'sync_profile', profile: active }));
+      client.send(JSON.stringify({ type: 'sync_profile', profile: active }));
     }
   }
 
   broadcastObsState() {
     const str = JSON.stringify({ type: 'obs_state', ...this.obsState });
-    this.tablets.forEach((ws) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(str);
+    this.tablets.forEach((client) => {
+      if (client.isOpen()) client.send(str);
     });
   }
 
@@ -321,82 +364,332 @@ class OxusDesktopBridge {
     }
   }
 
-  getAdbPath() {
-    const candidates = [
-      path.join(__dirname.replace('app.asar', 'app.asar.unpacked'), 'bin', 'adb', 'adb.exe'),
-      path.join(__dirname, 'bin', 'adb', 'adb.exe'),
-    ];
-    for (const p of candidates) {
-      if (fs.existsSync(p)) return p;
+  getAdbCandidates() {
+    const candidates = [];
+    const seen = new Set();
+    const add = (p, requireExists) => {
+      if (!p || seen.has(p)) return;
+      if (requireExists && !fs.existsSync(p)) return;
+      seen.add(p);
+      candidates.push(p);
+    };
+
+    // 1. System PATH adb first if user already has working ADB daemon running
+    add('adb', false);
+
+    // 2. Bundled adb.exe unpacked from Electron app
+    add(path.join(__dirname.replace('app.asar', 'app.asar.unpacked'), 'bin', 'adb', 'adb.exe'), true);
+    add(path.join(__dirname, 'bin', 'adb', 'adb.exe'), true);
+
+    // 3. Common Windows ADB / Android SDK locations
+    const localAppData = process.env.LOCALAPPDATA || '';
+    const userProfile = process.env.USERPROFILE || '';
+    const progFiles86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    if (localAppData) {
+      add(path.join(localAppData, 'Android', 'Sdk', 'platform-tools', 'adb.exe'), true);
     }
-    return 'adb';
+    if (userProfile) {
+      add(path.join(userProfile, 'platform-tools', 'adb.exe'), true);
+    }
+    add('C:\\platform-tools\\adb.exe', true);
+    add('C:\\adb\\adb.exe', true);
+    add(path.join(progFiles86, 'Minimal ADB and Fastboot', 'adb.exe'), true);
+
+    return candidates;
   }
 
-  connectUsbDevice() {
-    const adbPath = this.getAdbPath();
-    const port = this.getPort();
+  startAdbServerDetached(adbPath) {
     return new Promise((resolve) => {
-      execFile(adbPath, ['devices'], { windowsHide: true, timeout: 8000 }, (err, stdout) => {
-        if (err) {
-          resolve({
-            ok: false,
-            message: 'USB sürücüsü (ADB) başlatılamadı. Kablonuzu ve USB Hata Ayıklama ayarını kontrol edin.',
-          });
-          return;
-        }
-        const lines = String(stdout || '')
-          .split(/\r?\n/)
-          .map((l) => l.trim())
-          .filter((l) => l && !l.startsWith('List of devices') && !l.startsWith('*'));
+      let settled = false;
+      const done = (ok) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+      try {
+        // stdio: 'ignore' prevents the background adb daemon on Windows from inheriting
+        // Node.js stdout/stderr pipes and causing execFile to hang until timeout.
+        const child = spawn(adbPath, ['start-server'], {
+          windowsHide: true,
+          detached: true,
+          stdio: 'ignore',
+        });
+        child.on('error', () => done(false));
+        child.on('exit', () => done(true));
+        child.unref();
+        setTimeout(() => done(true), 3000);
+      } catch {
+        done(false);
+      }
+    });
+  }
 
-        if (lines.length === 0) {
-          resolve({
-            ok: false,
-            message: 'USB ile bağlı Android cihaz bulunamadı. Kabloyu takıp USB Hata Ayıklamayı açın.',
-          });
-          return;
-        }
-
-        const unauthorized = lines.find((l) => l.includes('unauthorized'));
-        if (unauthorized) {
-          resolve({
-            ok: false,
-            message: 'Tablette çıkan "USB Hata Ayıklamaya İzin Ver" uyarısını onaylayın ve tekrar basın.',
-          });
-          return;
-        }
-
-        const readyLine = lines.find((l) => /\sdevice$/.test(l));
-        if (!readyLine) {
-          resolve({
-            ok: false,
-            message: 'Cihaz hazır değil. USB kablosunu çıkarıp tekrar takın.',
-          });
-          return;
-        }
-
-        const deviceId = readyLine.split(/\s+/)[0];
-        execFile(
-          adbPath,
-          ['-s', deviceId, 'reverse', `tcp:${port}`, `tcp:${port}`],
-          { windowsHide: true, timeout: 8000 },
-          (revErr) => {
-            if (revErr) {
-              resolve({
-                ok: false,
-                message: 'USB köprüsü kurulamadı. Tablette USB Hata Ayıklamanın açık olduğundan emin olun.',
-              });
-              return;
-            }
-            resolve({
-              ok: true,
-              deviceId,
-              message: `USB bağlantısı kuruldu (${deviceId}). Şimdi tablette "USB ile Bağlan" butonuna dokunun.`,
-            });
-          }
-        );
+  execAdb(adbPath, args, timeoutMs = 6000) {
+    return new Promise((resolve) => {
+      execFile(adbPath, args, { windowsHide: true, timeout: timeoutMs }, (err, stdout, stderr) => {
+        resolve({
+          ok: !err,
+          stdout: String(stdout || ''),
+          stderr: String(stderr || ''),
+          error: err ? err.message : '',
+        });
       });
     });
+  }
+
+  parseAdbDevices(stdout) {
+    const lines = String(stdout || '')
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter((l) => l && !l.startsWith('List of devices') && !l.startsWith('*'));
+
+    return lines
+      .map((line) => {
+        const parts = line.split(/\s+/);
+        return { id: parts[0] || '', state: parts[1] || '' };
+      })
+      .filter((d) => d.id && d.state);
+  }
+
+  sleep(ms) {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  openUsbForwardSocket(port) {
+    return new Promise((resolve) => {
+      this.closeUsbForwardClient();
+
+      const socket = net.createConnection({ host: '127.0.0.1', port });
+      socket.setNoDelay(true);
+
+      let buffer = '';
+      let handshakeConfirmed = false;
+      let settled = false;
+      let closed = false;
+
+      const client = {
+        transport: 'usb-forward',
+        isOpen: () => !closed && !socket.destroyed && socket.writable,
+        send: (str) => {
+          if (!closed && !socket.destroyed && socket.writable) {
+            try {
+              socket.write(String(str).replace(/\r?\n/g, '') + '\n', 'utf8');
+            } catch {
+              // ignore write errors
+            }
+          }
+        },
+        close: () => {
+          closed = true;
+          try {
+            socket.destroy();
+          } catch {
+            // ignore
+          }
+        },
+      };
+
+      const finish = (ok) => {
+        if (settled) return;
+        settled = true;
+        resolve(ok);
+      };
+
+      const timer = setTimeout(() => {
+        if (!handshakeConfirmed) {
+          client.close();
+          finish(false);
+        }
+      }, 2500);
+
+      socket.on('data', (chunk) => {
+        buffer += chunk.toString('utf8');
+        let idx;
+        while ((idx = buffer.indexOf('\n')) !== -1) {
+          const line = buffer.slice(0, idx).trim();
+          buffer = buffer.slice(idx + 1);
+          if (!line) continue;
+          try {
+            const msg = JSON.parse(line);
+            if (!handshakeConfirmed) {
+              handshakeConfirmed = true;
+              clearTimeout(timer);
+              this.usbForwardClient = client;
+              this.tablets.add(client);
+              this.sendActiveProfile(client);
+              client.send(JSON.stringify({ type: 'obs_state', ...this.obsState }));
+              if (this.usbKeepaliveTimer) clearInterval(this.usbKeepaliveTimer);
+              this.usbKeepaliveTimer = setInterval(() => {
+                if (client.isOpen()) {
+                  client.send(JSON.stringify({ type: 'ping' }));
+                }
+              }, 15000);
+              finish(true);
+            }
+            if (msg.type === 'trigger' && msg.button) {
+              this.executeAction(msg.button);
+            }
+          } catch {
+            // ignore invalid JSON lines
+          }
+        }
+      });
+
+      socket.on('error', () => {
+        clearTimeout(timer);
+        closed = true;
+        if (this.usbForwardClient === client) {
+          this.tablets.delete(client);
+          this.usbForwardClient = null;
+        }
+        finish(false);
+      });
+
+      socket.on('close', () => {
+        clearTimeout(timer);
+        closed = true;
+        if (this.usbForwardClient === client) {
+          this.tablets.delete(client);
+          this.usbForwardClient = null;
+        }
+        finish(false);
+      });
+    });
+  }
+
+  startUsbAutoWatcher(port) {
+    if (this.usbReconnectTimer) clearInterval(this.usbReconnectTimer);
+    let attempts = 0;
+    this.usbReconnectTimer = setInterval(async () => {
+      attempts += 1;
+      if (this.usbForwardClient && this.usbForwardClient.isOpen()) {
+        clearInterval(this.usbReconnectTimer);
+        this.usbReconnectTimer = null;
+        return;
+      }
+      if (attempts > 45) {
+        clearInterval(this.usbReconnectTimer);
+        this.usbReconnectTimer = null;
+        return;
+      }
+      const connected = await this.openUsbForwardSocket(port);
+      if (connected && this.usbReconnectTimer) {
+        clearInterval(this.usbReconnectTimer);
+        this.usbReconnectTimer = null;
+      }
+    }, 2000);
+  }
+
+  async connectUsbDevice() {
+    this.clearUsbTimers();
+    const port = this.getPort();
+    const candidates = this.getAdbCandidates();
+
+    let workingAdb = null;
+    let devices = [];
+
+    for (const adbPath of candidates) {
+      const started = await this.startAdbServerDetached(adbPath);
+      if (!started) continue;
+
+      let res = await this.execAdb(adbPath, ['devices'], 6000);
+      if (!res.ok) continue;
+
+      workingAdb = adbPath;
+      devices = this.parseAdbDevices(res.stdout);
+
+      // If daemon just restarted, give USB devices a moment to enumerate and re-check once
+      if (devices.length === 0) {
+        await this.sleep(1000);
+        res = await this.execAdb(adbPath, ['devices'], 6000);
+        if (res.ok) {
+          devices = this.parseAdbDevices(res.stdout);
+        }
+      }
+
+      if (devices.length > 0) {
+        break;
+      }
+    }
+
+    if (!workingAdb) {
+      return {
+        ok: false,
+        message: 'USB sürücüsü (ADB) başlatılamadı. Uygulamayı yeniden başlatıp tekrar deneyin.',
+      };
+    }
+
+    if (devices.length === 0) {
+      return {
+        ok: false,
+        message:
+          'ADB üzerinde bağlı cihaz görünmüyor. Kablonun veri aktarımını desteklediğinden ve tablette USB Hata Ayıklamanın açık olduğundan emin olun.',
+      };
+    }
+
+    const unauthorized = devices.find((d) => d.state === 'unauthorized');
+    if (unauthorized) {
+      return {
+        ok: false,
+        message:
+          'Tablette çıkan "USB Hata Ayıklamaya İzin Ver" uyarısını onaylayın ve tekrar butona basın.',
+      };
+    }
+
+    const ready = devices.find((d) => d.state === 'device');
+    if (!ready) {
+      return {
+        ok: false,
+        message: `Cihaz hazır değil (${devices[0].state}). USB kablosunu çıkarıp tekrar takın.`,
+      };
+    }
+
+    const deviceId = ready.id;
+
+    // 1. Universal USB Forward bridge (works on Android 4.4 KitKat AND Android 5-15+)
+    const fwdRes = await this.execAdb(
+      workingAdb,
+      ['-s', deviceId, 'forward', `tcp:${USB_FORWARD_PORT}`, `tcp:${USB_FORWARD_PORT}`],
+      6000
+    );
+
+    // 2. Also set up ADB Reverse for Android 5.0+ devices (silently ignored on Android 4.4)
+    const revRes = await this.execAdb(
+      workingAdb,
+      ['-s', deviceId, 'reverse', `tcp:${port}`, `tcp:${port}`],
+      6000
+    );
+
+    if (fwdRes.ok) {
+      const liveConnected = await this.openUsbForwardSocket(USB_FORWARD_PORT);
+      if (liveConnected) {
+        return {
+          ok: true,
+          deviceId,
+          message: `USB bağlantısı kuruldu ve tablet bağlandı (${deviceId})! Tuşlar tablete gönderildi.`,
+        };
+      }
+      // Tablet app might not be open yet — keep watching automatically for 90 seconds
+      this.startUsbAutoWatcher(USB_FORWARD_PORT);
+      return {
+        ok: true,
+        deviceId,
+        message: `Cihaz bulundu (${deviceId}) ve USB tüneli açıldı. Şimdi tablette OXUS DECK uygulamasını açın; otomatik bağlanacak.`,
+      };
+    }
+
+    if (revRes.ok) {
+      return {
+        ok: true,
+        deviceId,
+        message: `USB bağlantısı kuruldu (${deviceId}). Şimdi tablette "USB ile Bağlan" butonuna dokunun.`,
+      };
+    }
+
+    return {
+      ok: false,
+      message: `Cihaz bulundu (${deviceId}) ancak USB köprüsü kurulamadı. Kabloyu çıkarıp tekrar takın.`,
+    };
   }
 }
 

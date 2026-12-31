@@ -184,7 +184,7 @@ export const DevicePairingView: React.FC<DevicePairingViewProps> = ({
                       Tek Tıkla USB Bağlantısı
                     </div>
                     <p className="text-xs text-[#8B95A5] mt-0.5">
-                      Tabletinizi USB kablo ile takın (USB Hata Ayıklama açık olsun) ve butona basın.
+                      Tabletinizi USB kablo ile takıp OXUS DECK uygulamasını açın, ardından butona basın. Android 4.4 ve üzeri tüm cihazlarda otomatik bağlanır.
                     </p>
                   </div>
                   <button
